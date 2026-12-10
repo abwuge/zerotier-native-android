@@ -30,6 +30,10 @@ process_pid=
 adapter_pid=
 network_pid=
 delay_pid=
+diagnostic_pid=
+logger_pid=
+logging_ready=
+log_pipe=$ZEROTIER_RUN/service-log.fifo
 stop_children() {
     trap '' TERM INT HUP
     for pid in "$@"; do
@@ -40,15 +44,30 @@ stop_children() {
     done
 }
 cleanup() {
-    stop_children "$process_pid" "$adapter_pid" "$network_pid" "$delay_pid"
-    rm -f "$ZEROTIER_RUN/service.pid"
+    stop_children "$process_pid" "$adapter_pid" "$network_pid" "$diagnostic_pid" "$delay_pid"
+    if [ -n "$logging_ready" ]; then
+        printf '[service] Stopped.\n'
+        # Close the last supervisor writer so the collector can drain and exit.
+        exec >/dev/null 2>&1
+    elif [ -n "$logger_pid" ]; then
+        kill "$logger_pid" 2>/dev/null
+    fi
+    [ -z "$logger_pid" ] || wait "$logger_pid" 2>/dev/null
+    rm -f "$log_pipe" "$ZEROTIER_RUN/service.pid"
 }
 trap 'exit 0' TERM INT HUP
 trap cleanup EXIT
 
-# Rotate on service start; credentials and joined networks stay in ZEROTIER_HOME.
-[ ! -f "$ZEROTIER_HOME/service.log" ] || mv -f "$ZEROTIER_HOME/service.log" "$ZEROTIER_HOME/service.log.1"
-exec >>"$ZEROTIER_HOME/service.log" 2>&1
+# One collector timestamps and rotates all child output without truncating
+# history on restart. Do not let the collector inherit the supervisor lock.
+rm -f "$log_pipe"
+mkfifo -m 600 "$log_pipe" || exit 1
+"$ZEROTIER_BB" sh "$MODDIR/log.sh" "$ZEROTIER_HOME/service.log" 1048576 < "$log_pipe" 9>&- &
+logger_pid=$!
+exec >"$log_pipe" 2>&1
+logging_ready=1
+rm -f "$log_pipe"
+printf '[service] Starting module %s, Android API %s.\n' "$(sed -n 's/^version=//p' "$MODDIR/module.prop")" "$(getprop ro.build.version.sdk)"
 
 if [ ! -c /dev/net/tun ] && [ ! -c /dev/tun ]; then
     zerotier_message 'TUN/TAP device is missing; enable CONFIG_TUN in the device kernel.' '未找到 TUN/TAP 设备，请在设备内核中启用 CONFIG_TUN。'
@@ -65,6 +84,7 @@ restart_loop() {
     while [ ! -f "$MODDIR/disable" ] && [ ! -f "$MODDIR/remove" ]; do
         "$@" 9>&- &
         process_pid=$!
+        printf '[service] Started %s (pid=%s).\n' "${1##*/}" "$process_pid"
         wait "$process_pid"
         result=$?
         process_pid=
@@ -80,6 +100,19 @@ run_network() {
     delay_pid=
     trap 'exit 0' TERM INT HUP
     trap 'stop_children "$process_pid" "$delay_pid"' EXIT
+    # NetworkAgent constructors can consult ConnectivityManager before
+    # returning. Only defer framework publication, never the native daemon
+    # or kernel route integration, while Android is booting.
+    if [ "$(getprop sys.boot_completed)" != 1 ]; then
+        printf '[framework] Waiting for Android boot completion.\n'
+    fi
+    while [ "$(getprop sys.boot_completed)" != 1 ]; do
+        sleep 2 9>&- &
+        delay_pid=$!
+        wait "$delay_pid"
+        delay_pid=
+    done
+    printf '[framework] Android boot completed; starting network publication.\n'
     export CLASSPATH="$MODDIR/bin/network.jar"
     restart_loop /system/bin/app_process /system/bin org.zerotier.nativeandroid.NetworkAdapter
 }
@@ -88,4 +121,6 @@ run_network() {
 adapter_pid=$!
 run_network 9>&- &
 network_pid=$!
+"$ZEROTIER_BB" sh "$MODDIR/diagnostics.sh" 9>&- &
+diagnostic_pid=$!
 restart_loop "$MODDIR/bin/zerotier-one" "$ZEROTIER_HOME"

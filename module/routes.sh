@@ -91,6 +91,8 @@ sync_family() {
             if ! "$ZEROTIER_IP" "$family" route del table "$ZEROTIER_TABLE" $route 2>"$ZEROTIER_RUN/error.routes"; then
                 sync_incomplete=2
                 sync_error=$(cat "$ZEROTIER_RUN/error.routes")
+            else
+                printf '[routes] %s removed: %s\n' "$family" "$route"
             fi
         fi
     done < "$actual"
@@ -103,12 +105,15 @@ sync_family() {
             if ! "$ZEROTIER_IP" "$family" route append table "$ZEROTIER_TABLE" proto "$ZEROTIER_PROTOCOL" $route 2>"$ZEROTIER_RUN/error.routes"; then
                 sync_incomplete=2
                 sync_error=$(cat "$ZEROTIER_RUN/error.routes")
+            else
+                printf '[routes] %s added: %s\n' "$family" "$route"
             fi
         fi
     done < "$ZEROTIER_RUN/add.routes"
 
     if [ -z "$occupied" ]; then
         "$ZEROTIER_IP" "$family" rule add pref "$ZEROTIER_PRIORITY" iif lo lookup "$ZEROTIER_TABLE" || return 1
+        printf '[routes] %s installed policy rule %s -> %s.\n' "$family" "$ZEROTIER_PRIORITY" "$ZEROTIER_TABLE"
     fi
 }
 

@@ -13,7 +13,7 @@ MODDIR=$MODPATH
 
 # Root-manager unzip may create every payload file with mode 0644.
 set_perm_recursive "$MODPATH" 0 0 0755 0644
-for script in service.sh routes.sh uninstall.sh; do
+for script in service.sh routes.sh log.sh diagnostics.sh uninstall.sh; do
     set_perm "$MODPATH/$script" 0 0 0755
 done
 set_perm "$MODPATH/bin/zerotier-one" 0 0 0755

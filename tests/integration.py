@@ -76,6 +76,8 @@ def setup_module():
     getprop.write_text('#!/bin/sh\ncase "$1" in\n'
                        'persist.sys.locale) printf "%s" "$ANDROID_TEST_LOCALE" ;;\n'
                        'ro.product.locale) printf "%s" "$ANDROID_TEST_PRODUCT_LOCALE" ;;\n'
+                       'sys.boot_completed) [ -e /tmp/android-boot-incomplete ] || echo 1 ;;\n'
+                       'ro.build.version.sdk) echo 36 ;;\n'
                        'esac\n')
     getprop.chmod(0o755)
     getevent = Path("/system/bin/getevent")
@@ -381,6 +383,42 @@ class SupervisorTests(unittest.TestCase):
         self.assertFalse(any("/zerotier-native/routes.sh" in p.read_text(errors="replace")
                              for p in Path("/proc").glob("[0-9]*/cmdline") if p.exists()))
 
+    def test_framework_waits_for_boot_without_delaying_daemon(self):
+        boot = Path("/tmp/android-boot-incomplete")
+        pidfile = HOME / "run/android-test.pid"
+        pidfile.unlink(missing_ok=True)
+        boot.touch()
+        try:
+            service("start")
+            eventually(lambda: cli("status").returncode == 0, timeout=20)
+            eventually(lambda: "[framework] Waiting for Android boot completion." in
+                       (HOME / "service.log").read_text())
+            self.assertFalse(pidfile.exists())
+            boot.unlink()
+            eventually(pidfile.exists)
+            eventually(lambda: "Android boot completed; starting network publication." in
+                       (HOME / "service.log").read_text())
+        finally:
+            boot.unlink(missing_ok=True)
+        self.assertEqual(0, service("stop").returncode)
+        self.assertTrue((HOME / "service.log").exists())
+        log = (HOME / "service.log").read_text()
+        self.assertRegex(log, r"(?m)^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4} \[service\] Stopped\.")
+        self.assertNotIn("service-log.fifo", [p.name for p in (HOME / "run").iterdir()])
+        self.assertFalse((HOME / "run/diagnostics").exists())
+
+    def test_service_logging_retains_history_and_samples_state(self):
+        log = HOME / "service.log"
+        start_offset = log.stat().st_size if log.exists() else 0
+        service("start")
+        eventually(lambda: cli("status").returncode == 0, timeout=20)
+        eventually(lambda: "[diagnostics]   200 info" in log.read_text()[start_offset:], timeout=22)
+        before = log.read_text()
+        self.assertEqual(0, service("restart").returncode)
+        eventually(lambda: cli("status").returncode == 0, timeout=20)
+        eventually(lambda: len((HOME / "service.log").read_text()) > len(before))
+        self.assertTrue((HOME / "service.log").read_text().startswith(before))
+
     def test_network_registration_process_restarts_and_stops(self):
         pidfile = HOME / "run/android-test.pid"
         pidfile.unlink(missing_ok=True)
@@ -412,6 +450,32 @@ class SupervisorTests(unittest.TestCase):
         self.assertTrue((HOME / "networks.d" / (network + ".conf")).exists())
         self.assertEqual(0, cli("leave", network).returncode)
         self.assertFalse((HOME / "networks.d" / (network + ".conf")).exists())
+
+
+class LogTests(unittest.TestCase):
+    def test_collector_timestamps_rotates_and_appends(self):
+        path = Path("/tmp/zerotier-test.log")
+        for name in (path, *(Path(str(path) + "." + str(i)) for i in range(1, 4))):
+            name.unlink(missing_ok=True)
+        try:
+            records = "".join(f"record-{i:03d} " + "x" * 40 + "\n" for i in range(45))
+            args = ["/bin/busybox", "sh", str(MODULE / "log.sh"), str(path), "256"]
+            subprocess.run(args, input=records, text=True, check=True, timeout=15)
+            files = [path] + [Path(str(path) + "." + str(i)) for i in range(1, 4)]
+            for f in files:
+                self.assertTrue(f.exists())
+                self.assertLessEqual(f.stat().st_size, 256)
+                self.assertEqual(0o600, f.stat().st_mode & 0o777)
+                for line in f.read_text().splitlines():
+                    self.assertRegex(line, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4} record-")
+            self.assertIn("record-044", path.read_text())
+            self.assertNotIn("record-000", "".join(f.read_text() for f in files))
+            subprocess.run(args, input="last entry\n", text=True, check=True, timeout=15)
+            self.assertIn("last entry", path.read_text())
+            self.assertIn("record-044", path.read_text() + Path(str(path) + ".1").read_text())
+        finally:
+            for f in (path, *(Path(str(path) + "." + str(i)) for i in range(1, 4))):
+                f.unlink(missing_ok=True)
 
 
 class InstallerTests(unittest.TestCase):
@@ -456,7 +520,8 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(0, cli("status").returncode)
         self.assertEqual('{"settings": {}}', config.read_text())
         self.assertEqual(0o700, HOME.stat().st_mode & 0o777)
-        for executable in ("service.sh", "routes.sh", "uninstall.sh", "bin/zerotier-one", "system/bin/zerotier-cli"):
+        for executable in ("service.sh", "routes.sh", "log.sh", "diagnostics.sh", "uninstall.sh",
+                           "bin/zerotier-one", "system/bin/zerotier-cli"):
             self.assertEqual(0o755, (staged / executable).stat().st_mode & 0o777)
         self.assertFalse((MODULE / "skip_mount").exists())
         self.assertEqual("#MAGISK", (MODULE / "META-INF/com/google/android/updater-script").read_text().strip())

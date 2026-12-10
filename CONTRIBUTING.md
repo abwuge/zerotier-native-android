@@ -4,7 +4,7 @@ English | [简体中文](CONTRIBUTING.zh-CN.md)
 
 Report problems through Issues or submit a Pull Request.
 
-For bug reports, include your Android version, device architecture, root manager and its version, steps to reproduce, and relevant error output. Service logs are in `/data/adb/zerotier-native/service.log`. Keep `identity.secret`, `authtoken.secret`, and other credentials private.
+For bug reports, include your Android version, device architecture, root manager and its version, steps to reproduce, and relevant error output. Service logs are in `/data/adb/zerotier-native/service.log`; up to three rotated files (`.1` through `.3`) are retained, with a 1 MiB target per file. Entries have local timestamps. Route and framework publication changes are recorded as they occur. Every 15 seconds, the diagnostic collector samples node status, networks, peer link/path changes, interface addresses, daemon socket bindings, VPN policy rules, and unbound peer route lookups; it logs only changed snapshots and sends no network probes. A route lookup is not a packet capture or proof of the daemon's actual socket route. Logs are root-only and include node IDs and network addresses; redact these if needed before sharing. Keep `identity.secret`, `authtoken.secret`, and other credentials private.
 
 ## Building and testing locally
 
@@ -29,7 +29,7 @@ Tests unpack and run the generated ZIP. The container has no external network an
 
 ZeroTier owns TAP interfaces, addresses, and routes in the `main` table. The module listens for kernel events and uses upstream `devicemap` entries to apply the installer-selected `ethzt` prefix or upstream default naming to joined networks. It mirrors ZeroTier interface routes into table `19993`, marks its routes with protocol `199`, and uses IPv4 and IPv6 `iif lo` rules at priority `19500` for locally originated traffic.
 
-`service.sh` manages startup, shutdown, and crash recovery for the daemon and framework adapter. The framework adapter registers each configured ZeroTier interface as Ethernet through `NetworkAgent`. Addresses, MTU, and routes come from system snapshots updated on kernel events; registration is withdrawn when an interface goes down or disappears. These networks have no internet capability, preserving the existing default network.
+`service.sh` manages startup, shutdown, and crash recovery for the daemon and framework adapter, as well as the lifetime of the log and diagnostic collectors. The framework adapter waits for Android boot completion before publishing each configured ZeroTier interface as Ethernet through `NetworkAgent`. The daemon and route integration start independently. ConnectivityManager readiness is checked before constructing agents; transient per-interface failures are retried without unregistering unrelated networks. Addresses, MTU, and routes come from system snapshots updated on kernel events; registration is withdrawn when an interface goes down or disappears. These networks have no internet capability, preserving the existing default network.
 
 Preserve the priority of system VPN and explicit network-selection rules. Check ownership before changing routes; stop and uninstall operations remove only module-owned state. Keep node identity and network data outside the module installation directory and preserve them across upgrades and uninstallations.
 
