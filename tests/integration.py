@@ -419,17 +419,75 @@ class SupervisorTests(unittest.TestCase):
         eventually(lambda: len((HOME / "service.log").read_text()) > len(before))
         self.assertTrue((HOME / "service.log").read_text().startswith(before))
 
+    def test_restart_with_a_retained_log_writer(self):
+        service("start")
+        eventually(lambda: cli("status").returncode == 0, timeout=20)
+        first = (HOME / "run/service.pid").read_text().strip()
+        # Simulate a descendant that kept the old logging pipe open. Stop and
+        # restart must succeed even though the collector cannot receive EOF.
+        fd = os.open(f"/proc/{first}/fd/1", os.O_WRONLY | os.O_NONBLOCK)
+        try:
+            start = time.monotonic()
+            self.assertEqual(0, service("restart").returncode)
+            self.assertLess(time.monotonic() - start, 10)
+            eventually(lambda: cli("status").returncode == 0, timeout=20)
+            self.assertNotEqual(first, (HOME / "run/service.pid").read_text().strip())
+        finally:
+            os.close(fd)
+
+    @staticmethod
+    def framework_monitors():
+        result = []
+        for entry in Path("/proc").glob("[0-9]*/cmdline"):
+            try:
+                args = entry.read_bytes().split(b"\0")
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            if args[1:] == [b"-o", b"monitor", b"link", b"address", b"route", b""]:
+                result.append(int(entry.parent.name))
+        return result
+
     def test_network_registration_process_restarts_and_stops(self):
         pidfile = HOME / "run/android-test.pid"
         pidfile.unlink(missing_ok=True)
         service("start")
         eventually(pidfile.exists)
         first = pidfile.read_text()
+        eventually(lambda: len(self.framework_monitors()) == 1)
+        first_monitor = self.framework_monitors()[0]
         os.kill(int(first), signal.SIGKILL)
         eventually(lambda: pidfile.read_text() != first, timeout=12)
         current = pidfile.read_text().strip()
+        eventually(lambda: len(self.framework_monitors()) == 1
+                   and first_monitor not in self.framework_monitors())
+        self.assertFalse(Path("/proc", str(first_monitor)).exists())
         self.assertEqual(0, service("stop").returncode)
         self.assertFalse(Path("/proc", current).exists())
+        self.assertEqual([], self.framework_monitors())
+
+    def test_framework_receives_monitor_events(self):
+        app = Path("/system/bin/app_process")
+        original = app.read_text()
+        marker = HOME / "run/framework-test-event"
+        marker.unlink(missing_ok=True)
+        app.write_text("""#!/bin/sh
+while IFS= read -r event; do
+    case "$event" in *zt-test-event*) printf '%s\n' "$event" > /data/adb/zerotier-native/run/framework-test-event; break ;; esac
+done
+exec sleep 3600
+""")
+        try:
+            service("start")
+            eventually(lambda: len(self.framework_monitors()) == 1)
+            ip("link", "add", "zt-test-event", "type", "dummy")
+            ip("link", "set", "zt-test-event", "up")
+            eventually(marker.exists)
+            self.assertIn("zt-test-event", marker.read_text())
+        finally:
+            ip("link", "del", "zt-test-event", check=False)
+            service("stop")
+            app.write_text(original)
+            marker.unlink(missing_ok=True)
 
     def test_standard_cli_join_status_json_and_leave(self):
         self.assertEqual("/system/bin/zerotier-cli", shutil.which("zerotier-cli"))

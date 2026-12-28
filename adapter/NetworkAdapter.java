@@ -38,7 +38,6 @@ public final class NetworkAdapter {
     private static final long RETRY_MS = 5000;
     private final Map<String, PublishedNetwork> networks = new HashMap<>();
     private final Map<String, Long> retryAfter = new HashMap<>();
-    private final Process monitor;
     private volatile boolean closing;
     private final Runnable update = () -> {
         try {
@@ -52,7 +51,7 @@ public final class NetworkAdapter {
 
     private final Runnable retryUpdate = () -> update.run();
 
-    private NetworkAdapter(Context context) throws IOException {
+    private NetworkAdapter(Context context) {
         this.context = context;
         connectivity = context.getSystemService(ConnectivityManager.class);
         if (connectivity == null) {
@@ -61,9 +60,6 @@ public final class NetworkAdapter {
             throw new IllegalStateException("ConnectivityManager is not ready");
         }
         handler = new Handler(Looper.getMainLooper());
-        // Subscribe before the first snapshot; the reader coalesces queued events.
-        monitor = new ProcessBuilder("/system/bin/ip", "-o", "monitor", "link", "address", "route")
-                .redirectError(ProcessBuilder.Redirect.INHERIT).start();
     }
 
     public static void main(String[] args) {
@@ -83,9 +79,10 @@ public final class NetworkAdapter {
     }
 
     private void start() {
+        // The service starts the ip monitor before launching this process.
         handler.post(update);
         new Thread(() -> {
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(monitor.getInputStream()))) {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(System.in))) {
                 while (reader.readLine() != null) {
                     handler.removeCallbacks(update);
                     handler.postDelayed(update, 100);
@@ -236,7 +233,6 @@ public final class NetworkAdapter {
         closing = true;
         handler.removeCallbacks(update);
         handler.removeCallbacks(retryUpdate);
-        monitor.destroy();
         for (PublishedNetwork network : networks.values()) {
             network.close();
         }

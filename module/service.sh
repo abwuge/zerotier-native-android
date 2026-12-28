@@ -52,7 +52,18 @@ cleanup() {
     elif [ -n "$logger_pid" ]; then
         kill "$logger_pid" 2>/dev/null
     fi
-    [ -z "$logger_pid" ] || wait "$logger_pid" 2>/dev/null
+    if [ -n "$logger_pid" ]; then
+        # An unexpected descendant can retain a FIFO writer after shutdown.
+        # Give the collector time to drain, but never keep the startup lock
+        # indefinitely waiting for EOF.
+        remaining=30
+        while [ "$remaining" -gt 0 ] && kill -0 "$logger_pid" 2>/dev/null; do
+            sleep 0.1
+            remaining=$((remaining - 1))
+        done
+        [ "$remaining" -gt 0 ] || kill -KILL "$logger_pid" 2>/dev/null
+        wait "$logger_pid" 2>/dev/null
+    fi
     rm -f "$log_pipe" "$ZEROTIER_RUN/service.pid"
 }
 trap 'exit 0' TERM INT HUP
@@ -95,6 +106,27 @@ restart_loop() {
         delay_pid=
     done
 }
+run_framework() {
+    process_pid=
+    monitor_pid=
+    events=$ZEROTIER_RUN/framework-events
+    trap 'exit 0' TERM INT HUP
+    trap 'stop_children "$process_pid" "$monitor_pid"; rm -f "$events"' EXIT
+
+    # Own the monitor in the same supervisor as app_process. Android may
+    # terminate the runtime without running Java shutdown hooks.
+    rm -f "$events"
+    mkfifo -m 600 "$events" || return 1
+    /system/bin/ip -o monitor link address route > "$events" &
+    monitor_pid=$!
+    /system/bin/app_process /system/bin org.zerotier.nativeandroid.NetworkAdapter < "$events" &
+    process_pid=$!
+    wait "$process_pid"
+    result=$?
+    process_pid=
+    return "$result"
+}
+
 run_network() {
     process_pid=
     delay_pid=
@@ -114,7 +146,7 @@ run_network() {
     done
     printf '[framework] Android boot completed; starting network publication.\n'
     export CLASSPATH="$MODDIR/bin/network.jar"
-    restart_loop /system/bin/app_process /system/bin org.zerotier.nativeandroid.NetworkAdapter
+    restart_loop run_framework
 }
 
 "$ZEROTIER_BB" sh "$MODDIR/routes.sh" "$$" 9>&- &
