@@ -32,6 +32,8 @@ zerotier-cli peers
 zerotier-cli leave NETWORK_ID
 ```
 
+The module exposes the command in the standard root PATH. If a terminal preserves its original PATH when entering a KernelSU root shell (such as MT Manager), run `export PATH="/data/adb/ksu/bin:$PATH"` in that root shell, or add it to the terminal's root-shell startup configuration. The module does not modify application-specific shell settings.
+
 Joined networks reconnect automatically after a reboot. If another VPN takes over these subnets, configure exclusions in that VPN. The module connects the Android device itself; hotspot sharing and DNS require separate configuration.
 
 If you migrate a node identity from another client, keep that client stopped to avoid running two nodes with the same identity.

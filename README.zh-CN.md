@@ -32,6 +32,8 @@ zerotier-cli peers
 zerotier-cli leave NETWORK_ID
 ```
 
+模块通过标准 Root PATH 提供命令。若终端（如 MT 管理器）进入 KernelSU 的 root shell 时保留了原来的 PATH，可在 root shell 中执行 `export PATH="/data/adb/ksu/bin:$PATH"`，或加入该终端自己的 root shell 初始化配置。模块不修改其他应用的 shell 配置。
+
 重启手机后会自动恢复已加入的网络。若其他 VPN 接管了这些网段，请在对应 VPN 中配置排除规则。模块提供本机网络连接，热点共享和 DNS 需要另外配置。
 
 如果从其他客户端迁移了节点身份，请保持原客户端关闭，避免同时运行两个使用相同身份的节点。
